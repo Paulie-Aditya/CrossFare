@@ -296,6 +296,10 @@ export function createApp(deps: AppDeps): Hono {
       headers: { "content-type": "application/json", ...result.headers },
     });
 
+  /** A venue's refusal the caller can act on. A flagged address is refused outright, never retried elsewhere. */
+  const refused = (code: string): HandlerResult =>
+    code === "address_flagged" ? { status: 403, body: { error: code } } : { status: 422, body: { error: code } };
+
   /** Runs the handler with no payment. Failures answer as they do on the paid path. */
   async function runUnpaid(endpoint: PricedEndpoint, handler: (payer: string) => Promise<HandlerResult>, payer: string): Promise<HandlerResult> {
     try {
@@ -444,6 +448,10 @@ export function createApp(deps: AppDeps): Hono {
         for (const answer of answers) {
           if (answer.status === "rejected") onError("venue quote failed", answer.reason);
         }
+        // A venue that screens the addresses and flags one refuses the request for every venue.
+        if (answers.some((answer) => answer.status === "rejected" && answer.reason instanceof VenueError && answer.reason.code === "address_flagged")) {
+          return refused("address_flagged");
+        }
         const allFailed = answers.length > 0 && answers.every((answer) => answer.status === "rejected");
         // Only when nothing direct exists: each search costs several upstream quotes.
         if (routes.length === 0 && multiLeg && !allFailed) {
@@ -574,7 +582,7 @@ export function createApp(deps: AppDeps): Hono {
       try {
         prepared = capOrderWindow(await venue.prepare(fresh, firstRequest));
       } catch (error) {
-        if (error instanceof VenueError && error.code) return { status: 422, body: { error: error.code } };
+        if (error instanceof VenueError && error.code) return refused(error.code);
         throw error;
       }
       const swapId = newId("s");
@@ -612,7 +620,7 @@ export function createApp(deps: AppDeps): Hono {
       try {
         prepared = capOrderWindow(await venue.prepare(fresh, request));
       } catch (error) {
-        if (error instanceof VenueError && error.code) return { status: 422, body: { error: error.code } };
+        if (error instanceof VenueError && error.code) return refused(error.code);
         throw error;
       }
       const swapId = newId("s");
@@ -702,7 +710,7 @@ export function createApp(deps: AppDeps): Hono {
       try {
         prepared = capOrderWindow(await venue.prepare(fresh, legReq));
       } catch (error) {
-        if (error instanceof VenueError && error.code) return { status: 422, body: { error: error.code } };
+        if (error instanceof VenueError && error.code) return refused(error.code);
         throw error;
       }
       store.startLeg(swap.id, { leg: index, venue: venue.name, prepared, venueSwapId: prepared.venueSwapId ?? null });

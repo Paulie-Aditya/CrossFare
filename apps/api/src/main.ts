@@ -19,7 +19,6 @@ import { dirname, join } from "node:path";
 import {
   addUnlistedAssets,
   createNearIntentsVenue,
-  createSwapKitScreen,
   createSwapKitVenue,
   createPancakeSwapVenue,
   createJupiterVenue,
@@ -206,7 +205,6 @@ const app = createApp({
   ...(config.swapPriceUsd ? { swapPriceUsd: config.swapPriceUsd } : {}),
   arkivWriter: arkiv.writer,
   depositBalance: createDepositWatcher(Object.fromEntries([...readers].map(([chainId, reader]) => [chainId, balancesOn(reader)]))),
-  screen: createSwapKitScreen({ apiKey: config.swapkitApiKey }),
 });
 
 if (config.demo) {

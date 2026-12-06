@@ -125,9 +125,20 @@ export interface SwapKitOptions {
   now?: () => Date;
 }
 
+/**
+ * SwapKit screens the addresses itself on every /v3/swap, and on /v3/quote when they're
+ * sent, refusing a sanctioned one with a 451 (it retired its separate /screen endpoint).
+ */
+const SANCTIONED = "address_flagged";
+
+function isSanctioned(status: number, body: { error?: string; errorCode?: string } | null): boolean {
+  return status === 451 || body?.errorCode === "isSanctionedAddress" || body?.error === "isSanctionedAddress";
+}
+
 /** Turns SwapKit's refusals into reasons a caller can fix. */
 async function refusalCode(response: Response): Promise<string | undefined> {
-  const body = (await response.json().catch(() => null)) as { error?: string; data?: { code?: string } } | null;
+  const body = (await response.json().catch(() => null)) as { error?: string; errorCode?: string; data?: { code?: string } } | null;
+  if (isSanctioned(response.status, body)) return SANCTIONED;
   if (body?.error === "insufficientBalance") return "insufficient_balance";
   // SwapKit blanks addresses it recognises as samples, then refuses the route as having none.
   if (body?.error === "invalidRoute") return "sample_address";
@@ -178,6 +189,8 @@ export function createSwapKitVenue(options: SwapKitOptions): Venue {
       });
       if (response.status === 404) return [];
       if (!response.ok) {
+        const code = await refusalCode(response);
+        if (code === SANCTIONED) throw new VenueError(VENUE, response.status, "/v3/quote refused a sanctioned address", code);
         throw new VenueError(VENUE, response.status, `/v3/quote returned ${response.status}`);
       }
 
@@ -324,32 +337,5 @@ export function createSwapKitVenue(options: SwapKitOptions): Venue {
         ...(tracked.trackingStatus === "partially_refunded" ? { partialRefund: true } : {}),
       };
     },
-  };
-}
-
-export interface ScreenedAddress {
-  address: string;
-  asset: string;
-}
-
-/** Resolves true if any address is flagged. Throws rather than pass an unchecked address. */
-export type ScreenAddresses = (addresses: ScreenedAddress[]) => Promise<boolean>;
-
-/** Sanctions screening through SwapKit, which its docs say to run when a user intends to swap. */
-export function createSwapKitScreen(options: { apiKey: string; fetch?: FetchLike }): ScreenAddresses {
-  const fetchImpl = options.fetch ?? globalThis.fetch;
-  return async (addresses) => {
-    const response = await fetchImpl(`${BASE_URL}/screen`, {
-      method: "POST",
-      headers: { "content-type": "application/json", "x-api-key": options.apiKey },
-      body: JSON.stringify({
-        addresses: addresses.map((entry) => entry.address),
-        chains: addresses.map((entry) => getAsset(entry.asset).swapkitChain),
-      }),
-    });
-    if (!response.ok) throw new VenueError(VENUE, response.status, `/screen returned ${response.status}`);
-    const { isRisky } = (await response.json()) as { isRisky?: unknown };
-    if (typeof isRisky !== "boolean") throw new VenueError(VENUE, 502, "/screen gave no verdict");
-    return isRisky;
   };
 }

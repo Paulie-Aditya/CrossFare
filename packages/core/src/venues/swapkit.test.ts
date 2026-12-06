@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { registerAssets } from "../assets.ts";
 import { nativeAssets } from "./uniswap-catalog.ts";
-import { createSwapKitScreen, createSwapKitVenue, mapTrackStatus } from "./swapkit.ts";
+import { createSwapKitVenue, mapTrackStatus } from "./swapkit.ts";
 import { VenueError, type FetchLike, type QuoteRequest } from "./types.ts";
 
 const AGENT = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
@@ -548,39 +548,37 @@ describe("swapkit track", () => {
 });
 
 describe("swapkit screening", () => {
-  it("sends each address with its chain and reports the verdict", async () => {
-    const fetch = fakeFetch({ "/screen": () => json({ isRisky: true }) });
-    const screen = createSwapKitScreen({ apiKey: "test-key", fetch });
-    const risky = await screen([
-      { address: AGENT, asset: "base:eth" },
-      { address: BTC_ADDRESS, asset: "btc:btc" },
-    ]);
-    expect(risky).toBe(true);
-    const [url, init] = fetch.mock.calls[0]!;
-    expect(url).toBe("https://api.swapkit.dev/screen");
-    expect(new Headers(init?.headers).get("x-api-key")).toBe("test-key");
-    expect(JSON.parse(init?.body as string)).toEqual({
-      addresses: [AGENT, BTC_ADDRESS],
-      chains: ["8453", "bitcoin"],
-    });
+  // SwapKit retired /screen and now screens inside /v3/quote and /v3/swap, refusing with a 451.
+  const sanctioned = () =>
+    json({ error: "isSanctionedAddress", errorCode: "isSanctionedAddress", message: "Quote unavailable for sanctioned addresses" }, 451);
+  const route = { venue: "swapkit", from: "base:eth", to: "btc:btc", amountIn: "1", amountOut: "1", minAmountOut: "1", fees: {}, etaSeconds: 1, validUntil: "", venueData: { routeId: "r1" } };
+
+  it("names a sanctioned address when /v3/swap refuses it", async () => {
+    const fetch = fakeFetch({ "/v3/swap": sanctioned });
+    await expect(venue(fetch).prepare(route, request)).rejects.toMatchObject({ name: "VenueError", status: 451, code: "address_flagged" });
   });
 
-  it("reports a passing address", async () => {
-    const fetch = fakeFetch({ "/screen": () => json({ isRisky: false }) });
-    const screen = createSwapKitScreen({ apiKey: "k", fetch });
-    expect(await screen([{ address: AGENT, asset: "base:eth" }])).toBe(false);
+  it("names a sanctioned address when /v3/quote refuses it", async () => {
+    const fetch = fakeFetch({ "/v3/quote": sanctioned });
+    await expect(venue(fetch).quote(request)).rejects.toMatchObject({ name: "VenueError", status: 451, code: "address_flagged" });
   });
 
-  it("fails rather than passing when screening errors", async () => {
-    const fetch = fakeFetch({ "/screen": () => json({}, 500) });
-    const screen = createSwapKitScreen({ apiKey: "k", fetch });
-    await expect(screen([{ address: AGENT, asset: "base:eth" }])).rejects.toBeInstanceOf(VenueError);
+  it("knows the refusal by its errorCode even without a 451", async () => {
+    const fetch = fakeFetch({ "/v3/swap": () => json({ errorCode: "isSanctionedAddress" }, 403) });
+    await expect(venue(fetch).prepare(route, request)).rejects.toMatchObject({ code: "address_flagged" });
   });
 
-  it("fails rather than passing on an unexpected answer", async () => {
-    const fetch = fakeFetch({ "/screen": () => json({ ok: true }) });
-    const screen = createSwapKitScreen({ apiKey: "k", fetch });
-    await expect(screen([{ address: AGENT, asset: "base:eth" }])).rejects.toBeInstanceOf(VenueError);
+  it("keeps any other quote failure a plain venue failure", async () => {
+    const fetch = fakeFetch({ "/v3/quote": () => json({ error: "boom" }, 500) });
+    const error = await venue(fetch).quote(request).catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(VenueError);
+    expect((error as VenueError).code).toBeUndefined();
+  });
+
+  it("no longer calls the retired /screen endpoint", async () => {
+    const fetch = fakeFetch({ "/v3/quote": () => json(quoteResponse) });
+    await venue(fetch).quote(request);
+    expect(fetch.mock.calls.map(([url]) => new URL(url).pathname)).toEqual(["/v3/quote"]);
   });
 });
 
