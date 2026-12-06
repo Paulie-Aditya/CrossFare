@@ -138,3 +138,11 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 export function toHexValue(value: string | undefined): string {
   return `0x${BigInt(value ?? "0").toString(16)}`;
 }
+
+export interface ScreenedAddress {
+  address: string;
+  asset: string;
+}
+
+/** Sanctions screening run before a swap is prepared. Resolves true if any address is flagged; throws rather than pass an unchecked address. */
+export type ScreenAddresses = (addresses: ScreenedAddress[]) => Promise<boolean>;

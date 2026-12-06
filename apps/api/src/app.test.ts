@@ -458,6 +458,36 @@ describe("POST /v1/swap when a price is set", () => {
     expect(settle).not.toHaveBeenCalled();
   });
 
+  it("prepares the swap when no screening is configured", async () => {
+    const venue = fakeVenue("uniswap", [validRoute()]);
+    const target = app([venue]);
+    const quoted = await (await postQuote(target, quoteBody, { "payment-signature": "q" })).json() as any;
+    const response = await postSwap(target, quoted.routes[0].quoteId);
+    expect(response.status).toBe(200);
+    expect(venue.prepare).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses with 403, without settling, when the venue flags an address while preparing", async () => {
+    const venue = fakeVenue("uniswap", [validRoute()]);
+    venue.prepare.mockRejectedValue(new VenueError("uniswap", 451, "sanctioned", "address_flagged"));
+    const target = app([venue]);
+    const quoted = await (await postQuote(target, quoteBody, { "payment-signature": "q" })).json() as any;
+    settle.mockClear();
+    const response = await postSwap(target, quoted.routes[0].quoteId);
+    expect(response.status).toBe(403);
+    expect(await (response.json() as Promise<any>)).toEqual({ error: "address_flagged" });
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("refuses the whole quote when any venue flags an address, even if another venue routes it", async () => {
+    const flagging = fakeVenue("swapkit");
+    flagging.quote.mockRejectedValue(new VenueError("swapkit", 451, "sanctioned", "address_flagged"));
+    const target = app([fakeVenue("uniswap", [validRoute()]), flagging]);
+    const response = await postQuote(target, quoteBody, { "payment-signature": "q" });
+    expect(response.status).toBe(403);
+    expect(await (response.json() as Promise<any>)).toEqual({ error: "address_flagged" });
+  });
+
   it("marks the Arkiv record as executing", async () => {
     const { target, quoteId } = await setup();
     await postSwap(target, quoteId);
